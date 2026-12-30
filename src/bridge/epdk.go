@@ -142,8 +142,13 @@ type epdkStation struct {
 	Brand string
 	Title string
 
-	Current string `json:",omitempty"`
-	Address string `json:",omitempty"`
+	Current string  `json:",omitempty"`
+	Address string  `json:",omitempty"`
+	AC      uint32  `json:",omitempty"`
+	DC      uint32  `json:",omitempty"`
+	KW      float64 `json:",omitempty"`
+	Price   float64 `json:",omitempty"`
+	Also    []int64 `json:",omitempty"`
 }
 
 type epdkWindow struct {
@@ -275,15 +280,17 @@ func (e *EPDK) Fetch(ctx context.Context, b BBox) ([]Station, error) {
 	if time.Now().After(e.blockedUntil) {
 		var ids []int64
 		for _, s := range near[:min(len(near), cmp.Or(e.Details, 50))] {
-			ids = append(ids, s.ID)
+			if s.ID > 0 {
+				ids = append(append(ids, s.ID), s.Also...)
+			}
 		}
 		e.refreshDetails(ctx, ids)
 		var unknown []int64
-		for _, s := range near[len(ids):] {
+		for _, s := range near[min(len(near), cmp.Or(e.Details, 50)):] {
 			if len(unknown) == e.Learn {
 				break
 			}
-			if d := e.details[s.ID]; s.Current == "DC" && time.Since(d.At) > detailsAge && (d.failedAt.IsZero() || time.Since(d.failedAt) > 24*time.Hour) {
+			if d := e.details[s.ID]; s.ID > 0 && s.Current == "DC" && time.Since(d.At) > detailsAge && (d.failedAt.IsZero() || time.Since(d.failedAt) > 24*time.Hour) {
 				unknown = append(unknown, s.ID)
 			}
 		}
@@ -295,19 +302,50 @@ func (e *EPDK) Fetch(ctx context.Context, b BBox) ([]Station, error) {
 	}
 	out := make([]Station, 0, len(near))
 	for _, s := range near {
-		out = append(out, withListedPrice(s.station(e.details[s.ID], time.Now().In(turkeyTime))))
+		out = append(out, withListedPrice(s.station(e.joined(s.epdkStation), time.Now().In(turkeyTime))))
 	}
 	shareBrandPrices(out, func(i int) bool { return time.Since(e.details[near[i].ID].At) < pricesAge })
+	for i, s := range near {
+		if s.Price > 0 {
+			out[i].Price = &Price{Currency: "TRY", PerKWh: s.Price}
+		}
+	}
 	return out, nil
+}
+
+func (e *EPDK) joined(s epdkStation) epdkSnapshot {
+	all := e.details[s.ID]
+	all.Sockets = slices.Clone(all.Sockets)
+	for _, id := range s.Also {
+		part := e.details[id]
+		stale := part.restored || time.Since(part.At) >= 10*time.Minute
+		for _, socket := range part.Sockets {
+			if stale || !part.StationActive {
+				socket.Availability = nil
+			}
+			all.Sockets = append(all.Sockets, socket)
+		}
+	}
+	return all
 }
 
 var listedACPrices = map[string]float64{"zes": 10.99, "trugo": 9.95, "eşarj": 9.90}
 
 func withListedPrice(s Station) Station {
-	if price, ok := listedACPrices[strings.ToLower(s.Operator)]; ok && s.Price == nil && s.PowerType() == "AC" {
+	if price, ok := listedACPrices[strings.ToLower(s.Operator)]; ok && s.Price == nil && s.PowerType() == "AC" && !inCyprus(s) {
 		s.Price = &Price{Currency: "TRY", PerKWh: price}
 	}
 	return s
+}
+
+func inCyprus(s Station) bool {
+	return s.Lat > 34 && s.Lat < 35.8 && s.Lng > 32 && s.Lng < 34.7
+}
+
+func pricedPerSite(s Station) bool {
+	return slices.ContainsFunc([]string{"zes", "eşarj", "shell"}, func(name string) bool {
+		return operatorID(name) == operatorID(s.Operator)
+	})
 }
 
 func shareBrandPrices(stations []Station, recent func(int) bool) {
@@ -318,7 +356,7 @@ func shareBrandPrices(stations []Station, recent func(int) bool) {
 	key := func(s Station) tier { return tier{operatorID(s.Operator), s.MaxPowerKW} }
 	seen := map[tier]map[Price]int{}
 	for i, s := range stations {
-		if s.Price == nil || s.Operator == "" || s.PowerType() != "DC" || !recent(i) {
+		if s.Price == nil || s.Operator == "" || pricedPerSite(s) || s.PowerType() != "DC" || !recent(i) {
 			continue
 		}
 		if seen[key(s)] == nil {
@@ -415,14 +453,13 @@ func (s epdkStation) station(d epdkSnapshot, now time.Time) Station {
 	}
 	out.Street, out.City = splitAddress(s.Address)
 	if d.At.IsZero() {
-		return out
+		return s.matchOperator(out)
 	}
 	out.Phone = d.Phone
 	if d.Address != "" {
 		out.Street, out.City = splitAddress(d.Address)
 	}
 	out.Public = d.ServiceType == "" || d.ServiceType == "HALKA_ACIK"
-	out.Stalls = len(d.Sockets)
 	out.Live = !d.restored && now.Sub(d.At) >= 0 && now.Sub(d.At) < 10*time.Minute
 	for _, socket := range d.Sockets {
 		counts := &out.AC
@@ -449,5 +486,37 @@ func (s epdkStation) station(d epdkSnapshot, now time.Time) Station {
 		}
 		out.MaxPowerKW = max(out.MaxPowerKW, socket.Power)
 	}
+	out.Stalls = len(d.Sockets)
+	return s.matchOperator(out)
+}
+
+func (s epdkStation) matchOperator(out Station) Station {
+	if s.AC+s.DC > 0 {
+		out.AC, out.DC = resize(out.AC, s.AC), resize(out.DC, s.DC)
+		out.Stalls = int(s.AC + s.DC)
+	}
+	if s.KW > 0 {
+		out.MaxPowerKW = s.KW
+	}
+	if s.Price > 0 {
+		out.Price = &Price{Currency: "TRY", PerKWh: s.Price}
+	}
 	return out
+}
+
+func resize(c Counts, target uint32) Counts {
+	if total := c.Total(); total <= target {
+		c.Unknown += target - total
+		return c
+	}
+	if known := c.Available + c.Occupied; known >= target {
+		if known == 0 {
+			return Counts{}
+		}
+		available := c.Available * target / known
+		return Counts{Available: available, Occupied: target - available}
+	}
+	c.Down = min(c.Down, target-c.Available-c.Occupied)
+	c.Unknown = target - c.Available - c.Occupied - c.Down
+	return c
 }
