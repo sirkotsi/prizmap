@@ -28,6 +28,7 @@ type rate struct {
 type place struct {
 	SiteID               int32    `json:"site_id"`
 	SiteType             string   `json:"site_type"`
+	SiteCategory         string   `json:"site_category"`
 	Name                 string   `json:"name"`
 	NameEn               string   `json:"name_en"`
 	Locale               string   `json:"locale"`
@@ -57,13 +58,13 @@ type place struct {
 func toPlace(s Station, now time.Time) place {
 	p := point{s.Lat, s.Lng}
 	out := place{
-		SiteID: s.SiteID(), SiteType: "DC", Name: s.Name, NameEn: s.Name, Locale: "en",
+		SiteID: s.SiteID(), SiteType: "DC", SiteCategory: "DestinationCharger", Name: s.Name, NameEn: s.Name, Locale: "en",
 		Street: firstOf(s.Street, s.Name, fmt.Sprintf("%.5f, %.5f", s.Lat, s.Lng)), City: s.City, State: s.State, Country: s.Country,
 		AccessType: "Public", OpenToPublic: s.Public,
 		MaxPower: s.MaxPowerKW, PowerType: s.PowerType(), Destination: p, Location: p,
 		Instructions: s.Instructions, Phone: s.Phone, Website: s.Website,
 		Connectors: s.Stalls, Amenities: []string{},
-		ThirdParty: true, Preferred: true, Operator: s.Operator,
+		ThirdParty: false, Preferred: false, Operator: s.Operator,
 		LocationGUID: s.GUID(), SupportsAvailability: s.Live || s.Tracked,
 	}
 	if !s.Public {

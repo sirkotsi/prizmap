@@ -20,6 +20,8 @@ Tesla'nın sistem dosyalarında herhangi bir değişiklik yapılmaz. Aracı yeni
 
 Araç yazılımın uyumlu değilse program herhangi bir değişiklik yapmadan durur. Önceki sürüm, 2026.2.9.1 yüklü bir araçta çalıştırılarak test edildi. Diğer yazılım sürümleri henüz denenmedi.
 
+> **2026.44.1 notu:** 44.1'de harita pinlerinin görünmesi için `FEATURE_enableChargerTile` kapatılmalıdır: `/usr/local/bin/sdv FEATURE_enableChargerTile false`. Bu ayar QtCar yeniden başlatıldığında sıfırlanabilir; her QtCar restart sonrası tekrar uygulanmalıdır.
+
 ## Kurulum
 
 1. [Releases](../../releases) sayfasından `charge-bridge.tar.gz` dosyasını indir ve araca kopyala:
